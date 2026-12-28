@@ -1,0 +1,13 @@
+package com.mrelsafy.jarvis;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
+public class BootReceiver extends BroadcastReceiver {
+    public void onReceive(Context c,Intent i){
+        if(Intent.ACTION_BOOT_COMPLETED.equals(i.getAction())){
+            Intent s=new Intent(c,WakeService.class);
+            if(Build.VERSION.SDK_INT>=26) c.startForegroundService(s); else c.startService(s);
+        }
+    }
+}
