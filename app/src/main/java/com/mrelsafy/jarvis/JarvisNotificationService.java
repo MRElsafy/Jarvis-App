@@ -11,19 +11,13 @@ public class JarvisNotificationService extends NotificationListenerService {
     public static final List<String> last =
         Collections.synchronizedList(new ArrayList<>());
 
-    public void onListenerConnected(){
-        instance = this;
-    }
-
-    public void onListenerDisconnected(){
-        instance = null;
-    }
+    public void onListenerConnected(){ instance = this; }
+    public void onListenerDisconnected(){ instance = null; }
+    public void onNotificationRemoved(StatusBarNotification sbn){}
 
     public void onNotificationPosted(StatusBarNotification sbn){
-        if(sbn == null) return;
-        Notification n = sbn.getNotification();
-        if(n == null) return;
-        Bundle ex = n.extras;
+        if(sbn == null || sbn.getNotification() == null) return;
+        Bundle ex = sbn.getNotification().extras;
         String title = ex == null ? "" :
             String.valueOf(ex.getCharSequence(Notification.EXTRA_TITLE, ""));
         String text = ex == null ? "" :
@@ -33,10 +27,9 @@ public class JarvisNotificationService extends NotificationListenerService {
         if(title.isEmpty() && text.isEmpty()) return;
         String app = sbn.getPackageName();
         try{
-            app = getPackageManager()
-                .getApplicationLabel(getPackageManager()
-                    .getApplicationInfo(sbn.getPackageName(), 0))
-                .toString();
+            app = getPackageManager().getApplicationLabel(
+                getPackageManager().getApplicationInfo(
+                    sbn.getPackageName(), 0)).toString();
         }catch(Exception ignored){}
         synchronized(last){
             last.add(0, app + " | " + title + ": " + text);
@@ -44,6 +37,32 @@ public class JarvisNotificationService extends NotificationListenerService {
         }
     }
 
-    public void onNotificationRemoved(StatusBarNotification sbn){}
+    public boolean replyLatest(String packagePart, String message){
+        try{
+            StatusBarNotification[] all = getActiveNotifications();
+            if(all == null) return false;
+            for(StatusBarNotification sbn : all){
+                if(!sbn.getPackageName().toLowerCase()
+                        .contains(packagePart.toLowerCase())) continue;
+                Notification n = sbn.getNotification();
+                if(n.actions == null) continue;
+                for(Notification.Action action : n.actions){
+                    RemoteInput[] inputs = action.getRemoteInputs();
+                    if(inputs == null || inputs.length == 0) continue;
+                    Intent intent = new Intent();
+                    Bundle results = new Bundle();
+                    for(RemoteInput input : inputs)
+                        results.putCharSequence(input.getResultKey(), message);
+                    RemoteInput.addResultsToIntent(inputs, intent, results);
+                    action.actionIntent.send(this, 0, intent);
+                    return true;
+                }
+            }
+        }catch(Exception ignored){}
+        return false;
+    }
 
-    public boolean replyLatest(String packagePart
+    public void dismissAll(){
+        try{ cancelAllNotifications(); }catch(Exception ignored){}
+    }
+}
