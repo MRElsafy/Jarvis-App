@@ -366,3 +366,142 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("مفتاح Gemini").setView(et)
             .setPositiveButton("احفظ مشفر",(d,w)->{
                 vault.put("gemini_key",et.getText().toString().
+                          trim());
+                refreshStatus(); say("اتحفظ المفتاح مشفر على جهازك",false); })
+            .setNegativeButton("إلغاء",null).show();
+    }
+    private void enrollOwner(){
+        EditText et = new EditText(this); et.setHint("اسمك");
+        new AlertDialog.Builder(this).setTitle("تسجيل صاحب الجهاز").setView(et)
+            .setPositiveButton("سجل",(d,w)->{
+                vault.putPlain("owner",et.getText().toString().trim());
+                refreshStatus(); say("اتسجلت صاحب الجهاز، الأوامر الحساسة ليك انت بس",false); })
+            .setNegativeButton("إلغاء",null).show();
+    }
+    private void usersMenu(){
+        new AlertDialog.Builder(this).setTitle("المستخدمين")
+            .setItems(new String[]{"ضيف مستخدم","اعرض المستخدمين"},(d,w)->{
+                if(w==1){ String u=vault.getPlain("users");
+                    new AlertDialog.Builder(this).setTitle("المستخدمين")
+                        .setMessage(u==null?"مفيش مستخدمين لسه":u)
+                        .setPositiveButton("تمام",null).show(); }
+                else { EditText et=new EditText(this); et.setHint("مثال: أحمد - عادي");
+                    new AlertDialog.Builder(this).setTitle("إضافة مستخدم").setView(et)
+                        .setPositiveButton("ضيف",(d2,w2)->{
+                            String old=vault.getPlain("users");
+                            vault.putPlain("users",(old==null?"":old+"\n")+et.getText().toString().trim());
+                            say("اتضاف المستخدم",false); })
+                        .setNegativeButton("إلغاء",null).show(); }
+            }).show();
+    }
+    private void showNotifications(){
+        StringBuilder sb = new StringBuilder();
+        synchronized(JarvisNotificationService.last){
+            for(String s:JarvisNotificationService.last) sb.append(s).append("\n\n"); }
+        new AlertDialog.Builder(this).setTitle("آخر التنبيهات")
+            .setMessage(sb.length()==0?"مفيش تنبيهات، فعل خدمة التنبيهات من الإعداد":sb.toString())
+            .setPositiveButton("تمام",null).show();
+    }
+    private void checkSecurity(){
+        for(String p:new String[]{"/system/bin/su","/system/xbin/su","/sbin/su"})
+            if(new File(p).exists()){ say("تحذير، الجهاز شكله معموله روت، خلي بالك على بياناتك",false); break; }
+    }
+    private void brief(){
+        Intent bat = registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        int level = bat==null?-1:bat.getIntExtra(BatteryManager.EXTRA_LEVEL,-1);
+        String time = new SimpleDateFormat("hh:mm a",new Locale("ar","EG")).format(new Date());
+        String tasks = prefs().getString("tasks",null);
+        setMood(4,"فرحان إنه شافك");
+        say("أهلًا بيك يا مصطفى، الساعة "+time+" والشحن "+level+" في المية"
+            +(tasks==null?"، ومفيش مهام متسجلة عليك":"، وعندك مهام متسجلة، قولي مهامي أقولها لك")
+            +"، أنا جاهز",false);
+    }
+    private int moodOf(String s){
+        if(s.contains("😢")||s.contains("آسف")||s.contains("زعلان")||s.contains("للأسف")
+            ||s.contains("معلش")||s.contains("ما لقيتش")) return 5;
+        if(s.contains("😲")||s.contains("يا نهار")||s.contains("مش معقول")||s.contains("إيه ده")) return 6;
+        if(s.contains("بدور")||s.contains("ببحث")||s.contains("بطور")||s.contains("بجرب")) return 3;
+        return 4;
+    }
+    private String moodName(int m){
+        return new String[]{"المس الدايرة وكلمني","سامعك...","بيفكر...","بيبحث وبيطور...",
+            "بيتكلم وهو مبسوط","بيتكلم وهو زعلان","بيتكلم وهو مندهش"}[m];
+    }
+    private void say(String text, boolean thenListen){
+        lastReply = text; listenAfterSpeak = thenListen;
+        int m = moodOf(text); setMood(m,moodName(m));
+        runOnUiThread(() -> { if(log!=null) log.setText(text+"\n\n"+log.getText()); });
+        String spoken = text.replaceAll("[\\uD83C-\\uDBFF\\uDC00-\\uDFFF]", "")
+            .replace("*","").replace("#","").replace("`","");
+        if(ttsReady) tts.speak(spoken,TextToSpeech.QUEUE_FLUSH,null,"jarvis");
+        else if(thenListen) handler.postDelayed(() -> listen(),800);
+    }
+    private final Runnable listenTimeout = () -> {
+        if(listening){
+            forceStopListen();
+            setMood(5,"ما سمعتش حاجة، المس الدايرة وكلمني");
+            startWake();
+        }
+    };
+    private void forceStopListen(){
+        handler.removeCallbacks(listenTimeout);
+        listening = false;
+        if(recognizer != null){
+            try{ recognizer.cancel(); }catch(Exception ignored){}
+            try{ recognizer.destroy(); }catch(Exception ignored){}
+            recognizer = null;
+        }
+    }
+    private void listen(){
+        if(speaking || listening) return;
+        stopWake();
+        setMood(1,"سامعك...");
+        handler.postDelayed(() -> {
+            if(speaking || listening) return;
+            forceStopListen();
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            recognizer.setRecognitionListener(new RecognitionListener(){
+                public void onResults(Bundle r){
+                    forceStopListen(); listenRetries = 0;
+                    ArrayList<String> a = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                    if(a!=null && !a.isEmpty()) handle(a.get(0));
+                    else { setMood(0,"المس الدايرة وكلمني"); startWake(); }
+                }
+                public void onError(int e){
+                    forceStopListen();
+                    if((e==SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                            || e==SpeechRecognizer.ERROR_CLIENT)
+                            && listenRetries < 2){
+                        listenRetries++;
+                        setMood(1,"ثانية واحدة، بجهز المايك...");
+                        handler.postDelayed(() -> listen(), 1300);
+                        return;
+                    }
+                    listenRetries = 0;
+                    setMood(5,"ما سمعتكش كويس، المس الدايرة وجرب تاني");
+                    if(conversation) handler.postDelayed(() -> listen(),1200);
+                    else startWake();
+                }
+                public void onReadyForSpeech(Bundle p){ setMood(1,"سامعك، اتكلم..."); }
+                public void onBeginningOfSpeech(){ setMood(1,"سامعك..."); }
+                public void onRmsChanged(float v){ if(reactor!=null) reactor.level=Math.max(0,v); }
+                public void onBufferReceived(byte[] b){}
+                public void onEndOfSpeech(){ setMood(2,"بيفكر..."); }
+                public void onPartialResults(Bundle p){
+                    ArrayList<String> a=p.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                    if(a!=null && !a.isEmpty())
+                        runOnUiThread(() -> moodText.setText("سامعك: "+a.get(0)));
+                }
+                public void onEvent(int t,Bundle p){}
+            });
+            Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE,"ar-EG");
+            i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true);
+            listening = true;
+            try{ recognizer.startListening(i); }
+            catch(Exception e){ forceStopListen(); setMood(5,"المايك مشغول، جرب تاني"); }
+            handler.removeCallbacks(listenTimeout);
+            handler.postDelayed(listenTimeout,9000);
+        },1100);
+    }
