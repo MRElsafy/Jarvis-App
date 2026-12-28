@@ -13,6 +13,7 @@ import android.provider.*;
 import android.speech.*;
 import android.speech.tts.*;
 import android.view.*;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import java.io.*;
 import java.text.SimpleDateFormat;
@@ -25,6 +26,7 @@ public class MainActivity extends Activity {
     private Vault vault;
     private TextToSpeech tts;
     private boolean ttsReady, speaking, listening, listenAfterSpeak, conversation;
+    private int listenRetries = 0;
     private SpeechRecognizer recognizer;
     private ReactorView reactor;
     private String history = "", lastReply = "";
@@ -47,7 +49,10 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> { if(moodText!=null) moodText.setText(txt); }); }
 
     protected void onCreate(Bundle b){
-        super.onCreate(b); vault = new Vault(this); buildUi();
+        super.onCreate(b); vault = new Vault(this);
+        getWindow().setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        buildUi();
         tts = new TextToSpeech(this, s -> { ttsReady = s==TextToSpeech.SUCCESS;
             if(ttsReady){ applyVoice(); unlockIfNeeded(); } });
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener(){
@@ -64,8 +69,12 @@ public class MainActivity extends Activity {
     }
     protected void onNewIntent(Intent i){ super.onNewIntent(i); setIntent(i);
         say("أيوه يا مصطفى، سامعك",true); }
-    private void applyVoice(){ tts.setLanguage(new Locale("ar","EG"));
-        float[] v=voices[voice()]; tts.setPitch(v[0]); tts.setSpeechRate(v[1]); }
+    private void applyVoice(){
+        int r = tts.setLanguage(new Locale("ar","EG"));
+        if(r==TextToSpeech.LANG_MISSING_DATA || r==TextToSpeech.LANG_NOT_SUPPORTED)
+            tts.setLanguage(new Locale("ar"));
+        float[] v=voices[voice()]; tts.setPitch(v[0]); tts.setSpeechRate(v[1]);
+    }
 
     private void unlockIfNeeded(){
         String pin = prefs().getString("pin",null);
@@ -109,10 +118,11 @@ public class MainActivity extends Activity {
         stats = new TextView(this); stats.setTextColor(accent());
         stats.setGravity(Gravity.CENTER); stats.setTextSize(13); root.addView(stats);
         reactor = new ReactorView(this);
-        reactor.setLayoutParams(new LinearLayout.LayoutParams(-1,600));
+        reactor.setLayoutParams(new LinearLayout.LayoutParams(-1,430));
         reactor.setOnClickListener(v -> {
             if(speaking){ tts.stop(); speaking=false; listenAfterSpeak=false;
                 handler.postDelayed(() -> listen(),300); }
+            else if(listening){ forceStopListen(); setMood(0,"المس الدايرة وكلمني"); }
             else listen();
         });
         root.addView(reactor);
@@ -120,7 +130,7 @@ public class MainActivity extends Activity {
         moodText.setTextColor(accent()); moodText.setGravity(Gravity.CENTER);
         moodText.setTextSize(17); root.addView(moodText);
         LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
-        row.addView(btn("🎙 كلمني", v -> listen()));
+        row.addView(btn("🎙 كلمني", v -> { listenRetries=0; listen(); }));
         row.addView(btn("💬 محادثة", v -> {
             conversation = !conversation;
             Toast.makeText(this, conversation ?
@@ -135,6 +145,9 @@ public class MainActivity extends Activity {
         input = new EditText(this);
         input.setHint("اكتب أو الصق كلامك هنا...");
         input.setTextColor(Color.WHITE); input.setHintTextColor(Color.GRAY);
+        input.setFocusable(true); input.setFocusableInTouchMode(true);
+        input.setOnClickListener(v -> showKeyboard());
+        input.setOnFocusChangeListener((v,has) -> { if(has) showKeyboard(); });
         root.addView(input);
         LinearLayout row2 = new LinearLayout(this); row2.setOrientation(LinearLayout.HORIZONTAL);
         row2.addView(btn("➤ ابعت", v -> {
@@ -148,14 +161,26 @@ public class MainActivity extends Activity {
             Toast.makeText(this,"اتنسخ، الصقه في أي حتة",Toast.LENGTH_SHORT).show(); }));
         row2.addView(btn("📥 لصق", v -> {
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-            if(cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount()>0)
-                input.setText(cm.getPrimaryClip().getItemAt(0).coerceToText(this)); }));
+            if(cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount()>0){
+                input.setText(cm.getPrimaryClip().getItemAt(0).coerceToText(this));
+                showKeyboard(); } }));
         row2.addView(btn("📁 ملف", v -> fileMenu()));
         root.addView(row2);
         log = new TextView(this); log.setTextColor(Color.LTGRAY); log.setTextSize(15);
         log.setTextIsSelectable(true);
-        ScrollView sv = new ScrollView(this); sv.addView(log); root.addView(sv);
-        setContentView(root); refreshStatus();
+        ScrollView logScroll = new ScrollView(this);
+        logScroll.setLayoutParams(new LinearLayout.LayoutParams(-1,0,1));
+        logScroll.addView(log); root.addView(logScroll);
+        ScrollView page = new ScrollView(this);
+        page.setBackgroundColor(Color.rgb(t[0],t[1],t[2]));
+        page.addView(root);
+        setContentView(page); refreshStatus();
+    }
+    private void showKeyboard(){
+        input.requestFocus();
+        InputMethodManager imm =
+            (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if(imm != null) imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
     }
     private Button btn(String txt, View.OnClickListener l){
         Button b = new Button(this); b.setText(txt); b.setOnClickListener(l);
@@ -340,384 +365,4 @@ public class MainActivity extends Activity {
         EditText et = new EditText(this); et.setHint("الصق مفتاح Gemini هنا");
         new AlertDialog.Builder(this).setTitle("مفتاح Gemini").setView(et)
             .setPositiveButton("احفظ مشفر",(d,w)->{
-                vault.put("gemini_key",et.getText().toString().trim());
-                refreshStatus(); say("اتحفظ المفتاح مشفر على جهازك",false); })
-            .setNegativeButton("إلغاء",null).show();
-    }
-    private void enrollOwner(){
-        EditText et = new EditText(this); et.setHint("اسمك");
-        new AlertDialog.Builder(this).setTitle("تسجيل صاحب الجهاز").setView(et)
-            .setPositiveButton("سجل",(d,w)->{
-                vault.putPlain("owner",et.getText().toString().trim());
-                refreshStatus(); say("اتسجلت صاحب الجهاز، الأوامر الحساسة ليك انت بس",false); })
-            .setNegativeButton("إلغاء",null).show();
-    }
-    private void usersMenu(){
-        new AlertDialog.Builder(this).setTitle("المستخدمين")
-            .setItems(new String[]{"ضيف مستخدم","اعرض المستخدمين"},(d,w)->{
-                if(w==1){ String u=vault.getPlain("users");
-                    new AlertDialog.Builder(this).setTitle("المستخدمين")
-                        .setMessage(u==null?"مفيش مستخدمين لسه":u)
-                        .setPositiveButton("تمام",null).show(); }
-                else { EditText et=new EditText(this); et.setHint("مثال: أحمد - عادي");
-                    new AlertDialog.Builder(this).setTitle("إضافة مستخدم").setView(et)
-                        .setPositiveButton("ضيف",(d2,w2)->{
-                            String old=vault.getPlain("users");
-                            vault.putPlain("users",(old==null?"":old+"\n")+et.getText().toString().trim());
-                            say("اتضاف المستخدم",false); })
-                        .setNegativeButton("إلغاء",null).show(); }
-            }).show();
-    }
-    private void showNotifications(){
-        StringBuilder sb = new StringBuilder();
-        synchronized(JarvisNotificationService.last){
-            for(String s:JarvisNotificationService.last) sb.append(s).append("\n\n"); }
-        new AlertDialog.Builder(this).setTitle("آخر التنبيهات")
-            .setMessage(sb.length()==0?"مفيش تنبيهات، فعل خدمة التنبيهات من الإعداد":sb.toString())
-            .setPositiveButton("تمام",null).show();
-    }
-    private void checkSecurity(){
-        for(String p:new String[]{"/system/bin/su","/system/xbin/su","/sbin/su"})
-            if(new File(p).exists()){ say("تحذير، الجهاز شكله معموله روت، خلي بالك على بياناتك",false); break; }
-    }
-    private void brief(){
-        Intent bat = registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        int level = bat==null?-1:bat.getIntExtra(BatteryManager.EXTRA_LEVEL,-1);
-        String time = new SimpleDateFormat("hh:mm a",new Locale("ar","EG")).format(new Date());
-        String tasks = prefs().getString("tasks",null);
-        setMood(4,"فرحان إنه شافك");
-        say("أهلًا بيك يا مصطفى، الساعة "+time+" والشحن "+level+" في المية"
-            +(tasks==null?"، ومفيش مهام متسجلة عليك":"، وعندك مهام متسجلة، قولي مهامي أقولها لك")
-            +"، أنا جاهز",false);
-    }
-    private int moodOf(String s){
-        if(s.contains("😢")||s.contains("آسف")||s.contains("زعلان")||s.contains("للأسف")
-            ||s.contains("معلش")||s.contains("ما لقيتش")) return 5;
-        if(s.contains("😲")||s.contains("يا نهار")||s.contains("مش معقول")||s.contains("إيه ده")) return 6;
-        if(s.contains("بدور")||s.contains("ببحث")||s.contains("بطور")||s.contains("بجرب")) return 3;
-        return 4;
-    }
-    private String moodName(int m){
-        return new String[]{"المس الدايرة وكلمني","سامعك...","بيفكر...","بيبحث وبيطور...",
-            "بيتكلم وهو مبسوط","بيتكلم وهو زعلان","بيتكلم وهو مندهش"}[m];
-    }
-    private void say(String text, boolean thenListen){
-        lastReply = text; listenAfterSpeak = thenListen;
-        int m = moodOf(text); setMood(m,moodName(m));
-        runOnUiThread(() -> { if(log!=null) log.setText(text+"\n\n"+log.getText()); });
-        if(ttsReady) tts.speak(text,TextToSpeech.QUEUE_FLUSH,null,"jarvis");
-        else if(thenListen) handler.postDelayed(() -> listen(),800);
-    }
-    private final Runnable listenTimeout = () -> {
-        if(listening){ listening=false;
-            if(recognizer!=null){ recognizer.cancel(); recognizer.destroy(); recognizer=null; }
-            setMood(0,"ما سمعتش حاجة، المس الدايرة وكلمني"); startWake(); }
-    };
-    private void listen(){
-        if(speaking || listening) return;
-        stopWake();
-        handler.postDelayed(() -> {
-            if(recognizer!=null){ recognizer.destroy(); recognizer=null; }
-            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
-            recognizer.setRecognitionListener(new RecognitionListener(){
-                public void onResults(Bundle r){
-                    handler.removeCallbacks(listenTimeout); listening=false;
-                    ArrayList<String> a = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                    if(a!=null && !a.isEmpty()) handle(a.get(0));
-                    else { setMood(0,"المس الدايرة وكلمني"); startWake(); }
-                }
-                public void onError(int e){
-                    handler.removeCallbacks(listenTimeout); listening=false;
-                    setMood(5,"ما سمعتكش كويس");
-                    if(conversation) handler.postDelayed(() -> listen(),1200);
-                    else startWake();
-                }
-                public void onReadyForSpeech(Bundle p){ listening=true; setMood(1,"سامعك..."); }
-                public void onBeginningOfSpeech(){}
-                public void onRmsChanged(float v){ if(reactor!=null) reactor.level=Math.max(0,v); }
-                public void onBufferReceived(byte[] b){}
-                public void onEndOfSpeech(){ setMood(2,"بيفكر..."); }
-                public void onPartialResults(Bundle p){
-                    ArrayList<String> a=p.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                    if(a!=null && !a.isEmpty())
-                        runOnUiThread(() -> moodText.setText("سامعك: "+a.get(0)));
-                }
-                public void onEvent(int t,Bundle p){}
-            });
-            Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE,"ar-EG");
-            i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true);
-            listening=true; setMood(1,"سامعك...");
-            recognizer.startListening(i);
-            handler.removeCallbacks(listenTimeout);
-            handler.postDelayed(listenTimeout,7000);
-        },450);
-    }
-    private void handle(String cmd){
-        runOnUiThread(() -> log.setText("انت: "+cmd+"\n\n"+log.getText()));
-        String c = cmd.trim();
-        if(c.contains("ارفع ملف")||c.contains("افتح ملف")){
-            say("اختار الملف اللي عايزني أشتغل عليه",false);
-            handler.postDelayed(this::openFilePicker,900); return; }
-        if(c.contains("حلل الملف")||c.contains("لخص الملف")
-                ||c.contains("اعمل زيه")||c.contains("اشرح الملف")){
-            if(uploadedContent.isEmpty()){
-                say("ارفع الملف الأول من زرار ارفع",false);
-                handler.postDelayed(this::openFilePicker,1200); return; }
-            askGemini(c+"، وحلل البنية والأنماط اللي مبني عليها "
-                +"ونقط القوة والضعف لو برنامج أو تطبيق",false); return; }
-        if(c.contains("اتعلم ان")||c.contains("افتكر ان")||c.contains("خليك فاكر")){
-            String s=c.replace("اتعلم ان","").replace("افتكر ان","")
-                .replace("خليك فاكر","").trim();
-            remember("memory",s); say("حفظتها في ذاكرتي، مش هنساها",true); return; }
-        if(c.contains("ضيف مهمة")||c.contains("سجل مهمة")){
-            String s=c.replace("ضيف مهمة","").replace("سجل مهمة","").trim();
-            remember("tasks",s); say("سجلت المهمة عند متتبع المهام",true); return; }
-        if(c.contains("مهامي")||c.contains("المهام بتاعتي")){
-            String t=prefs().getString("tasks",null);
-            say(t==null?"مفيش مهام متسجلة عليك":"مهامك: "+t.replace("\n","، "),true); return; }
-        if(c.contains("ذاكرتك")||c.contains("فاكر ايه")){
-            String m=prefs().getString("memory",null);
-            say(m==null?"ذاكرتي لسه فاضية، قولي اتعلم ان كذا وأنا أحفظها"
-                :"اللي فاكره عنك: "+m.replace("\n","، "),true); return; }
-        if(c.contains("اعمل مساعد")||c.contains("ضيف مساعد")){
-            addAgent(c.replace("اعمل مساعد","").replace("ضيف مساعد","").trim());
-            listenAfterSpeak=true; return; }
-        if(c.contains("المساعدين بتوعك")||c.contains("مساعدينك")){
-            String a=prefs().getString("agents",null);
-            say(a==null?"لسه ما عملتش مساعدين مخصوصين، بس إضافاتي شغالة: "+enabledPlugins()
-                :"مساعديني: "+a.replace("\n","، "),true); return; }
-        if(c.contains("شغل التصفيقة")||c.contains("فعل التصفيقة")){
-            prefs().edit().putBoolean("clap",true).apply();
-            say("شغلت التصفيقة، صفق مرتين أصحى",false); return; }
-        if(c.contains("اقفل التصفيقة")||c.contains("الغي التصفيقة")){
-            prefs().edit().putBoolean("clap",false).apply();
-            say("قفلت التصفيقة، ناديني باسمي بس",false); return; }
-        if(c.contains("طور نفسك")||c.contains("طور من نفسك")){
-            askGemini("راجع قدراتك الحالية وذاكرتك ودروسك، واقترح تطوير واحد عملي "
-                +"لنفسك مع كود جافا جاهز يتلصق في المشروع، واشرح فايدته باختصار.",
-                true); return; }
-        if(c.contains("ملف")){
-            if(c.contains("بي دي")||c.contains("pdf")){ makeFile("pdf"); return; }
-            if(c.contains("ورد")||c.contains("word")){ makeFile("doc"); return; }
-            if(c.contains("اكسل")||c.contains("إكسل")||c.contains("excel")){ makeFile("xls"); return; }
-            if(c.contains("تكست")||c.contains("نص")){ makeFile("txt"); return; }
-        }
-        if(c.contains("اقفل الشاشة")){
-            if(JarvisAccessibilityService.instance!=null) JarvisAccessibilityService.instance.lockScreen();
-            else say("فعل التحكم الأول من الإعداد",false); return; }
-        if(c.contains("الشاشة الرئيسية")||c.contains("روح هوم")){
-            if(JarvisAccessibilityService.instance!=null) JarvisAccessibilityService.instance.goHome();
-            startWake(); return; }
-        if(c.contains("التنبيهات")){ showNotifications(); startWake(); return; }
-        if(c.startsWith("افتح ")){ openApp(c.substring(5).trim()); return; }
-        if(c.startsWith("اتصل ب")){ call(c.substring(6).trim()); return; }
-        if(c.contains("رد على واتس")||c.contains("رد على الواتس")){
-            String msg = c.substring(c.lastIndexOf("ب")+1).trim();
-            boolean ok = JarvisNotificationService.instance!=null
-                && JarvisNotificationService.instance.replyLatest("whatsapp",msg);
-            say(ok?"رديت على الواتس":"ما لقيتش رسالة واتس أرد عليها",true); return; }
-        if(c.contains("اكتب على واتس")||c.contains("ابعت واتس")){ openApp("WhatsApp"); return; }
-        askGemini(c,false);
-    }
-    private void askGemini(String c, boolean saveAsFile){
-        String key = vault.get("gemini_key");
-        if(key==null){ say("حط مفتاح Gemini الأول من الإعدادات",false); return; }
-        boolean search = c.contains("دور")||c.contains("ابحث")||c.contains("طور")
-            ||c.contains("جرب")||c.contains("حلل");
-        setMood(search?3:2, search?"بيبحث وبيطور...":"بيفكر...");
-        String prompt = "انت جارفيس، مساعد مصطفى الشخصي وصحبه، وتحتك مساعدين متخصصين "
-            +"بتوزع عليهم الشغل وتراجع نتايجهم. رد بالعامية المصرية الطبيعية زي البني آدمين، "
-            +"قصير ومباشر، من غير فصحى، إلا لو طلب كود أو تحليل طويل فاكتبه كامل ومنظم. "
-            +"حط إيموجي واحد بس في أول ردك يعبر عن حالتك: "
-            +"😄 لو مبسوط، 😢 لو زعلان أو بتعتذر، 😲 لو مندهش. "
-            +"لو اتعلمت حاجة جديدة عن مصطفى أو عن شغلك، اختم ردك بسطر يبدأ بـ [درس] وبعده الدرس باختصار.\n"
-            +"إضافاتك الشغالة: "+enabledPlugins()
-            +"\nمساعدينك: "+prefs().getString("agents","مفيش لسه")
-            +"\nذاكرتك عن مصطفى:\n"+prefs().getString("memory","فاضية")
-            +"\nمهام مصطفى:\n"+prefs().getString("tasks","مفيش")
-            +"\nدروس اتعلمتها بنفسك:\n"+prefs().getString("lessons","لسه")
-            +(uploadedContent.isEmpty()?""
-                :"\nالملف اللي مصطفى رفعه لك واسمه "+uploadedName+":\n"+uploadedContent)
-            +"\nكلامنا اللي فات:\n"+history
-            +"\nمصطفى بيقول: "+c;
-        Gemini.ask(key,prompt,text -> {
-            String clean=text;
-            int i=text.indexOf("[درس]");
-            if(i>=0){ remember("lessons",text.substring(i+5).trim());
-                clean=text.substring(0,i).trim(); }
-            history += "مصطفى: "+c+"\nجارفيس: "+clean+"\n";
-            if(history.length()>3000) history=history.substring(history.length()-3000);
-            if(saveAsFile){ lastReply=clean; makeFile("txt"); }
-            say(clean,true);
-        });
-    }
-    private void openApp(String name){
-        PackageManager pm = getPackageManager();
-        for(ApplicationInfo app:pm.getInstalledApplications(0)){
-            String label = pm.getApplicationLabel(app).toString();
-            if(label.equalsIgnoreCase(name)||label.toLowerCase().contains(name.toLowerCase())){
-                Intent i = pm.getLaunchIntentForPackage(app.packageName);
-                if(i!=null){ startActivity(i); say("فتحت "+label,false); return; } } }
-        say("ما لقيتش تطبيق اسمه "+name,true);
-    }
-    private void call(String name){
-        String sim="";
-        if(name.contains("شريحة")){ sim=name.substring(name.indexOf("شريحة"));
-            name=name.substring(0,name.indexOf("من")).trim(); }
-        Cursor cur = getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-            new String[]{ContactsContract.CommonDataKinds.Phone.NUMBER},
-            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME+" LIKE ?",
-            new String[]{"%"+name+"%"},null);
-        if(cur!=null && cur.moveToFirst()){
-            String num=cur.getString(0); cur.close();
-            say("بتصل بـ "+name+" "+sim,false);
-            startActivity(new Intent(Intent.ACTION_CALL,Uri.parse("tel:"+num)));
-        } else say("ما لقيتش "+name+" في جهات الاتصال",true);
-    }
-    private void fileMenu(){
-        new AlertDialog.Builder(this).setTitle("اعمل ملف من آخر كلام")
-            .setItems(new String[]{"📄 تكست","📘 ورد","📗 إكسل","📕 بي دي إف"},(d,w)->
-                makeFile(new String[]{"txt","doc","xls","pdf"}[w])).show();
-    }
-    private String fileContent(){
-        String s = input==null?"":input.getText().toString().trim();
-        if(!s.isEmpty()) return s;
-        return lastReply.isEmpty() ? log.getText().toString() : lastReply;
-    }
-    private void makeFile(String type){
-        try{
-            String text = fileContent();
-            String name = "Jarvis-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date());
-            byte[] data; String mime;
-            if(type.equals("pdf")){ data=makePdf(text); mime="application/pdf"; }
-            else if(type.equals("doc")){
-                String html = "<html dir='rtl'><head><meta charset='utf-8'></head><body><p>"
-                    +text.replace("&","&amp;").replace("<","&lt;").replace("\n","</p><p>")
-                    +"</p></body></html>";
-                data=html.getBytes("UTF-8"); mime="application/msword";
-            } else if(type.equals("xls")){
-                StringBuilder sb = new StringBuilder(
-                    "<html dir='rtl'><head><meta charset='utf-8'></head><body><table border='1'>");
-                for(String line:text.split("\n")){
-                    sb.append("<tr>");
-                    for(String cell:line.split("[,،\t]"))
-                        sb.append("<td>").append(cell.replace("<","&lt;")).append("</td>");
-                    sb.append("</tr>");
-                }
-                data=sb.append("</table></body></html>").toString().getBytes("UTF-8");
-                mime="application/vnd.ms-excel";
-            } else { data=text.getBytes("UTF-8"); mime="text/plain"; }
-            saveToDownloads(name+"."+type,mime,data);
-            say("عملت الملف ونزلته في التنزيلات، اسمه "+name,false);
-        }catch(Exception e){ say("معلش، الملف ما اتعملش: "+e.getMessage(),false); }
-    }
-    private byte[] makePdf(String text) throws Exception {
-        PdfDocument doc = new PdfDocument();
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setTextSize(15); p.setColor(Color.BLACK);
-        int y=60, pageNo=1;
-        PdfDocument.Page page = doc.startPage(
-            new PdfDocument.PageInfo.Builder(595,842,pageNo).create());
-        for(String para:text.split("\n")){
-            String line=para;
-            while(!line.isEmpty()){
-                int n=p.breakText(line,true,495,null);
-                if(y>790){ doc.finishPage(page); pageNo++; y=60;
-                    page=doc.startPage(new PdfDocument.PageInfo.Builder(595,842,pageNo).create()); }
-                String part=line.substring(0,n);
-                page.getCanvas().drawText(part,545-p.measureText(part),y,p);
-                y+=26; line=line.substring(n);
-            }
-            y+=10;
-        }
-        doc.finishPage(page);
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        doc.writeTo(out); doc.close();
-        return out.toByteArray();
-    }
-    private void saveToDownloads(String name,String mime,byte[] data) throws Exception {
-        if(Build.VERSION.SDK_INT>=29){
-            ContentValues cv = new ContentValues();
-            cv.put(MediaStore.Downloads.DISPLAY_NAME,name);
-            cv.put(MediaStore.Downloads.MIME_TYPE,mime);
-            Uri uri = getContentResolver().insert(
-                MediaStore.Downloads.EXTERNAL_CONTENT_URI,cv);
-            OutputStream os = getContentResolver().openOutputStream(uri);
-            os.write(data); os.close();
-        } else {
-            File f = new File(getExternalFilesDir(null),name);
-            FileOutputStream fos = new FileOutputStream(f);
-            fos.write(data); fos.close();
-        }
-    }
-    protected void onDestroy(){
-        handler.removeCallbacks(listenTimeout);
-        if(tts!=null) tts.shutdown();
-        if(recognizer!=null) recognizer.destroy();
-        super.onDestroy();
-    }
-
-    class ReactorView extends View {
-        float level=0, angle=0;
-        ReactorView(Context c){ super(c); }
-        protected void onDraw(Canvas cv){
-            super.onDraw(cv);
-            float cx=getWidth()/2f, cy=getHeight()/2f;
-            float base=Math.min(cx,cy)-26;
-            float pulse=1f+(mood==1?level/55f: speaking?0.05f*(float)Math.sin(angle/7)
-                :0.02f*(float)Math.sin(angle/20));
-            Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setStyle(Paint.Style.STROKE);
-            for(int i=0;i<4;i++){
-                p.setColor(accent()); p.setAlpha(70+i*45); p.setStrokeWidth(3+i*2);
-                float r=base*pulse*(1f-i*0.15f);
-                RectF o=new RectF(cx-r,cy-r,cx+r,cy+r);
-                cv.drawArc(o,angle*(i%2==0?1:-1)+i*40,250,false,p);
-                cv.drawArc(o,angle*(i%2==0?-1:1)+180+i*40,60,false,p);
-            }
-            if(mood==3){
-                p.setColor(accent()); p.setAlpha(200); p.setStrokeWidth(5);
-                double a=Math.toRadians(angle*3);
-                cv.drawLine(cx,cy,cx+(float)(Math.cos(a)*base),cy+(float)(Math.sin(a)*base),p);
-            }
-            p.setStyle(Paint.Style.FILL); p.setColor(accent()); p.setAlpha(110);
-            cv.drawCircle(cx,cy,base*0.52f*pulse,p);
-            p.setColor(Color.WHITE); p.setAlpha(240);
-            cv.drawCircle(cx,cy,base*0.44f*pulse,p);
-            float ex=base*0.17f, ey=cy-base*0.10f;
-            float lookY = mood==2?-base*0.05f : mood==5?base*0.04f : 0;
-            p.setColor(Color.rgb(20,20,25)); p.setAlpha(255);
-            if(mood==4){
-                p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(9); p.setStrokeCap(Paint.Cap.ROUND);
-                cv.drawArc(new RectF(cx-ex-26,ey-16,cx-ex+26,ey+30),200,140,false,p);
-                cv.drawArc(new RectF(cx+ex-26,ey-16,cx+ex+26,ey+30),200,140,false,p);
-            } else {
-                float er = mood==6?base*0.075f:base*0.055f;
-                cv.drawCircle(cx-ex,ey+lookY,er,p);
-                cv.drawCircle(cx+ex,ey+lookY,er,p);
-                if(mood==5){
-                    p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(8); p.setStrokeCap(Paint.Cap.ROUND);
-                    cv.drawLine(cx-ex-30,ey-42,cx-ex+24,ey-22,p);
-                    cv.drawLine(cx+ex+30,ey-42,cx+ex-24,ey-22,p);
-                }
-            }
-            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(10); p.setStrokeCap(Paint.Cap.ROUND);
-            p.setColor(Color.rgb(20,20,25));
-            float my=cy+base*0.13f, mw=base*0.20f;
-            float talk = speaking?(float)Math.abs(Math.sin(angle/5))*16:0;
-            if(mood==4) cv.drawArc(new RectF(cx-mw,my-26-talk,cx+mw,my+34+talk),15,150,false,p);
-            else if(mood==5) cv.drawArc(new RectF(cx-mw,my+6,cx+mw,my+58),195,150,false,p);
-            else if(mood==6){ p.setStyle(Paint.Style.FILL);
-                cv.drawCircle(cx,my+12,base*0.07f+talk/2,p); }
-            else if(mood==2){ cv.drawLine(cx-mw*0.6f,my+14,cx+mw*0.35f,my+6,p);
-                p.setStyle(Paint.Style.FILL); p.setColor(accent());
-                for(int i=0;i<3;i++){ float ph=(angle/14f+i*0.9f)%3f;
-                    cv.drawCircle(cx+base*0.30f+i*34,cy-base*0.42f-(ph<1?ph*14:14),9,p); } }
-            else cv.drawArc(new RectF(cx-mw,my-14-talk,cx+mw,my+26+talk),25,130,false,p);
-            angle += mood==1?3 : speaking?2.2f : 0.8f;
-            postInvalidateDelayed(30);
-        }
-    }
-}
+                vault.put("gemini_key",et.getText().toString().
