@@ -1,46 +1,50 @@
 package com.mrelsafy.jarvis;
+import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Color;
 import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Build;
 import android.os.Bundle;
-import android.webkit.*;
+import android.provider.ContactsContract;
+import android.provider.Settings;
+import android.speech.RecognizerIntent;
+import android.speech.tts.TextToSpeech;
+import android.view.Gravity;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.io.File;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
 public class MainActivity extends Activity {
-    WebView web; ValueCallback<Uri[]> fileCb;
+    private TextView status, log;
+    private Vault vault;
+    private TextToSpeech tts;
+    private boolean ttsReady;
     protected void onCreate(Bundle b){
         super.onCreate(b);
-        requestPermissions(new String[]{
-            "android.permission.CAMERA","android.permission.RECORD_AUDIO",
-            "android.permission.ACCESS_FINE_LOCATION","android.permission.POST_NOTIFICATIONS",
-            "android.permission.CALL_PHONE","android.permission.READ_CONTACTS","android.permission.SEND_SMS"},1);
-        web=new WebView(this);
-        WebSettings s=web.getSettings();
-        s.setJavaScriptEnabled(true); s.setDomStorageEnabled(true);
-        s.setMediaPlaybackRequiresUserGesture(false); s.setGeolocationEnabled(true);
-        s.setAllowFileAccess(true); s.setAllowContentAccess(true);
-        web.setWebChromeClient(new WebChromeClient(){
-            public void onPermissionRequest(PermissionRequest r){ runOnUiThread(()->r.grant(r.getResources())); }
-            public void onGeolocationPermissionsShowPrompt(String o,GeolocationPermissions.Callback c){ c.invoke(o,true,false); }
-            public boolean onShowFileChooser(WebView v,ValueCallback<Uri[]> cb,FileChooserParams p){
-                fileCb=cb; startActivityForResult(p.createIntent(),2); return true; }
-        });
-        web.setWebViewClient(new WebViewClient(){
-            public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){
-                String u=r.getUrl().toString();
-                if(u.startsWith("http")) return false;
-                try{ startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(u))); }catch(Exception e){}
-                return true; }
-        });
-        setContentView(web);
-        web.loadUrl("https://mrelsafy.github.io/Jarvis-Mobile/");
+        vault=new Vault(this);
+        buildUi();
+        tts=new TextToSpeech(this,s->{ ttsReady=s==TextToSpeech.SUCCESS;
+            if(ttsReady) tts.setLanguage(new Locale("ar","EG")); });
+        checkSecurity();
+        requestPerms();
+        brief();
+        if(getIntent()!=null && "clap".equals(getIntent().getStringExtra("wake")))
+            say("أيوه يا مصطفى، سامعك");
     }
-    public void onRequestPermissionsResult(int c,String[] p,int[] g){
-        if(checkSelfPermission("android.permission.RECORD_AUDIO")==PackageManager.PERMISSION_GRANTED){
-            try{ startForegroundService(new Intent(this,WakeService.class)); }catch(Exception e){}
-        }
-    }
-    protected void onActivityResult(int c,int r,Intent d){
-        if(c==2&&fileCb!=null){ fileCb.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r,d)); fileCb=null; }
-    }
-    public void onBackPressed(){ if(web.canGoBack()) web.goBack(); else super.onBackPressed(); }
-}
+    protected void onNewIntent(Intent i){ super.onNewIntent(i); setIntent(i); say("أيوه يا مصطفى، سامعك"); listen(); }
+    private void buildUi(){
