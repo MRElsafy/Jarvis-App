@@ -47,8 +47,9 @@ public class FileBrain {
             if(content.length() > 14000)
                 content = content.substring(0, 14000) + "\n... (اتقص عشان طويل)";
             String finalName = name;
+            String finalContent = content;
             new android.os.Handler(android.os.Looper.getMainLooper())
-                .post(() -> cb.onDone(finalName, content));
+                .post(() -> cb.onDone(finalName, finalContent));
         }).start();
     }
 
